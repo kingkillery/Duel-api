@@ -83,3 +83,6 @@ probe[0-9]_s01.jsonl
 
 # Generated GitHub Pages assemble output (CI artifact only)
 site/
+
+# Local desk runtime artifacts (rate cache, capture-wager ledger)
+.cache/

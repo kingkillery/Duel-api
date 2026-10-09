@@ -1,9 +1,18 @@
 """Server-side holder for a Duel bet token captured from the operator's own Chrome.
 
-This module never mints a token and never places a wager. It has no hardcoded
-authorization code and never calls the mint endpoint. The live Dice bundle mints
-a bet token lazily; login alone does not produce one. Passive capture can only
-hold a token while the operator's page is obtaining it; it cannot recover old responses.
+This module never mints a token itself: it has no hardcoded authorization code
+and never calls the mint endpoint. A token is only ever held from a verified
+response the operator's page actually received. Two flows feed this holder:
+
+* passive capture (``capture_from_cdp``), which waits for the operator's page
+  to mint a token on its own, and
+* the supervised capture flow (``sandbox.capture_flow``), which opens the
+  window and places one minimum-stake wager through the page's own UI so the
+  page mints on demand.
+
+The live Dice bundle mints a bet token lazily; login alone does not produce
+one. Neither flow can recover old responses: the listener must be attached
+while the page obtains the token.
 
 Capture listens to ONE chosen mainframe response: an exact HTTPS
 ``https://duel.com/api/v2/user/security/token`` POST that succeeded. It reads the
@@ -11,7 +20,8 @@ token and its real expiry from that response and the token type from the
 originating request body or explicit response type. Only ``standard`` and
 ``silent`` with a verified finite time-to-live are accepted; ``onetime``,
 ``session-auth``, and unknown types are rejected. Bet-request observation is not
-used: a token seen only inside a bet has no verified expiry and must not be held.
+used for the held value: a token seen only inside a bet has no verified expiry
+and must not be held (the supervised flow waits for the mint response instead).
 
 The CDP URL is server configuration only (``DUEL_TRADE_CDP_URL``), must be an
 HTTPS-less loopback http URL with no path, and can never be supplied by a
@@ -66,13 +76,21 @@ def assert_loopback_cdp(url: str) -> str:
         host = (parts.hostname or "").lower()
         port = parts.port
     except ValueError as exc:
-        raise TokenCaptureError("cdp", f"{CDP_ENV} is not a URL the desk can attach to") from exc
-    if parts.scheme not in {"http", "https"} or host not in {"127.0.0.1", "localhost", "::1"}:
+        raise TokenCaptureError(
+            "cdp", f"{CDP_ENV} is not a URL the desk can attach to"
+        ) from exc
+    if parts.scheme not in {"http", "https"} or host not in {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }:
         raise TokenCaptureError("cdp", f"{CDP_ENV} must be loopback")
     if port is None:
         raise TokenCaptureError("cdp", f"{CDP_ENV} must name the DevTools port")
     if parts.username or parts.password or parts.query or parts.fragment:
-        raise TokenCaptureError("cdp", f"{CDP_ENV} must not carry credentials, a query, or a fragment")
+        raise TokenCaptureError(
+            "cdp", f"{CDP_ENV} must not carry credentials, a query, or a fragment"
+        )
     if parts.path not in {"", "/"}:
         raise TokenCaptureError("cdp", f"{CDP_ENV} must not carry a path")
     literal = f"[{host}]" if ":" in host else host
@@ -89,7 +107,9 @@ def public_state() -> dict[str, Any]:
     if held is None:
         result: dict[str, Any] = {"token_state": state, "token_detail": detail}
         if state == "listening":
-            result["listen_seconds_remaining"] = max(0, math.ceil(deadline - time.monotonic()))
+            result["listen_seconds_remaining"] = max(
+                0, math.ceil(deadline - time.monotonic())
+            )
         return result
     expires = held.get("expires_at")
     if isinstance(expires, (int, float)) and time.time() >= expires - MIN_TTL_SECONDS:
@@ -110,14 +130,20 @@ def current_token(fingerprint: str) -> str:
     if not held:
         raise TokenCaptureError("token", _detail)
     if held.get("fingerprint") != fingerprint:
-        raise TokenCaptureError("token", "the held bet token belongs to a different Duel session")
+        raise TokenCaptureError(
+            "token", "the held bet token belongs to a different Duel session"
+        )
     if held.get("token_type") not in ACCEPTED_TYPES:
-        raise TokenCaptureError("token", "the held bet token is not a reusable type for this desk")
+        raise TokenCaptureError(
+            "token", "the held bet token is not a reusable type for this desk"
+        )
     expires = held.get("expires_at")
     if not _valid_expiry(expires):
         raise TokenCaptureError("token", "the held bet token has no verified expiry")
     if time.time() >= float(expires) - MIN_TTL_SECONDS:
-        raise TokenCaptureError("token", "the held bet token is expired or inside the safety margin")
+        raise TokenCaptureError(
+            "token", "the held bet token is expired or inside the safety margin"
+        )
     token = held.get("token")
     if not isinstance(token, str) or len(token) < MIN_TOKEN_LEN:
         raise TokenCaptureError("token", "the held bet token is not usable")
@@ -136,13 +162,19 @@ def remember(
     if not isinstance(token, str) or len(token) < MIN_TOKEN_LEN:
         raise TokenCaptureError("token", "captured value is not a bet token")
     if token_type not in ACCEPTED_TYPES:
-        raise TokenCaptureError("token", "captured token type is not accepted for reuse")
+        raise TokenCaptureError(
+            "token", "captured token type is not accepted for reuse"
+        )
     if not _valid_expiry(expires_at):
         raise TokenCaptureError("token", "captured token has no verified usable expiry")
     if time.time() >= float(expires_at) - MIN_TTL_SECONDS:
-        raise TokenCaptureError("token", "captured token is expired or inside the safety margin")
+        raise TokenCaptureError(
+            "token", "captured token is expired or inside the safety margin"
+        )
     if not fingerprint:
-        raise TokenCaptureError("token", "captured token is not bound to a Duel session")
+        raise TokenCaptureError(
+            "token", "captured token is not bound to a Duel session"
+        )
     held = {
         "token": token,
         "fingerprint": fingerprint,
@@ -165,7 +197,9 @@ def note_failure(code: str, message: str, *, listen_seconds: float = 0) -> None:
         _held = None
         _state = code
         _detail = message
-        _listen_deadline = time.monotonic() + listen_seconds if code == "listening" else 0.0
+        _listen_deadline = (
+            time.monotonic() + listen_seconds if code == "listening" else 0.0
+        )
 
 
 def clear() -> None:
@@ -180,7 +214,9 @@ def profile_fingerprint(cookies: dict[str, str]) -> str:
     """SHA-256 of the configured profile's auth cookie, so no cookie value is compared raw."""
     value = cookies.get("do_not_share_this_with_anyone_not_even_staff", "").strip()
     if not value:
-        raise TokenCaptureError("session", "the configured profile has no Duel auth cookie")
+        raise TokenCaptureError(
+            "session", "the configured profile has no Duel auth cookie"
+        )
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
@@ -194,7 +230,10 @@ def _valid_expiry(value: Any) -> bool:
 
 def _https_duel(url: str) -> bool:
     parts = urlsplit(url or "")
-    return parts.scheme == "https" and (parts.hostname or "").lower() in {SITE, f"www.{SITE}"}
+    return parts.scheme == "https" and (parts.hostname or "").lower() in {
+        SITE,
+        f"www.{SITE}",
+    }
 
 
 def _duel_pages(browser: Any) -> list[Any]:
@@ -227,7 +266,11 @@ def _parse_response(response: Any) -> dict[str, Any] | None:
     if not isinstance(token, str) or len(token) < MIN_TOKEN_LEN:
         return None
     ttl = body.get("expires_in")
-    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or not math.isfinite(float(ttl)):
+    if (
+        isinstance(ttl, bool)
+        or not isinstance(ttl, (int, float))
+        or not math.isfinite(float(ttl))
+    ):
         return None
     ttl = float(ttl)
     if not (MIN_TTL_SECONDS < ttl <= MAX_TTL_SECONDS):
@@ -248,32 +291,53 @@ def _parse_response(response: Any) -> dict[str, Any] | None:
     return {"token": token, "expires_at": time.time() + ttl, "token_type": token_type}
 
 
-def capture_from_cdp(fingerprint: str = "", *, timeout_s: float | None = None, refresh_profile: Path | None = None) -> dict[str, Any]:
+def capture_from_cdp(
+    fingerprint: str = "",
+    *,
+    timeout_s: float | None = None,
+    refresh_profile: Path | None = None,
+) -> dict[str, Any]:
     """Attach to the operator's Chrome and hold a token only from a real mint response.
 
-    This does not mint, does not click, and does not place a wager. It cannot
+    This is the passive flow: it does not mint, click, or wager, and cannot
     create a token on its own; the operator's own logged-in page must have run
-    its token action. When nothing is observed the result says the operator must
-    use that page. A later verified non-wager prepare action can be added only
-    once its payload is proven.
+    its token action. The supervised flow in ``sandbox.capture_flow`` covers the
+    case where the desk itself must obtain a token: it opens the window and
+    places one minimum-stake wager through the page's UI.
     """
     url = assert_loopback_cdp(cdp_url())
     if not fingerprint and refresh_profile is None:
-        raise TokenCaptureError("session", "no profile session is available to bind a token to")
+        raise TokenCaptureError(
+            "session", "no profile session is available to bind a token to"
+        )
     if not _capture_lock.acquire(blocking=False):
         raise TokenCaptureError("busy", "a token capture is already running")
     try:
-        note_failure("connecting", "connecting to the configured Chrome window; no wager will be sent")
+        note_failure(
+            "connecting",
+            "connecting to the configured Chrome window; no wager will be sent",
+        )
         if refresh_profile is not None:
             from sandbox.browser_connect import prepare_session
+
             fingerprint = prepare_session(url, refresh_profile)
-        return _capture_locked(url, fingerprint, MAX_LISTEN_SECONDS if timeout_s is None else min(timeout_s, MAX_LISTEN_SECONDS))
+        return _capture_locked(
+            url,
+            fingerprint,
+            MAX_LISTEN_SECONDS
+            if timeout_s is None
+            else min(timeout_s, MAX_LISTEN_SECONDS),
+        )
     except TokenCaptureError as exc:
         note_failure(exc.code, exc.message)
         raise
     except Exception as exc:
-        note_failure("cdp", "Chrome connection or session refresh failed; no wager was sent")
-        raise TokenCaptureError("cdp", "Chrome connection or session refresh failed; no wager was sent") from exc
+        note_failure(
+            "cdp", "Chrome connection or session refresh failed; no wager was sent"
+        )
+        raise TokenCaptureError(
+            "cdp", "Chrome connection or session refresh failed; no wager was sent"
+        ) from exc
     finally:
         _capture_lock.release()
 
@@ -282,8 +346,12 @@ def _capture_locked(url: str, fingerprint: str, timeout_s: float) -> dict[str, A
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
-        note_failure("cdp", "playwright is not installed; cannot attach to the operator's Chrome")
-        raise TokenCaptureError("cdp", "playwright is required to read the operator's logged-in Chrome") from exc
+        note_failure(
+            "cdp", "playwright is not installed; cannot attach to the operator's Chrome"
+        )
+        raise TokenCaptureError(
+            "cdp", "playwright is required to read the operator's logged-in Chrome"
+        ) from exc
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.connect_over_cdp(url, timeout=CONNECT_TIMEOUT_MS)
@@ -293,7 +361,9 @@ def _capture_locked(url: str, fingerprint: str, timeout_s: float) -> dict[str, A
                     "cdp",
                     f"no logged-in https://{SITE} tab is open; open that page and log in by hand",
                 )
-            page = next((item for item in pages if "/dice" in urlsplit(item.url).path), pages[0])
+            page = next(
+                (item for item in pages if "/dice" in urlsplit(item.url).path), pages[0]
+            )
             if profile_fingerprint(_cookie_map(page.context.cookies())) != fingerprint:
                 raise TokenCaptureError(
                     "session",
@@ -308,7 +378,9 @@ def _capture_locked(url: str, fingerprint: str, timeout_s: float) -> dict[str, A
                     "do not place a wager just to test this desk",
                 )
             if profile_fingerprint(_cookie_map(page.context.cookies())) != fingerprint:
-                raise TokenCaptureError("session", "the Duel session changed during capture; token refused")
+                raise TokenCaptureError(
+                    "session", "the Duel session changed during capture; token refused"
+                )
     except TokenCaptureError as exc:
         note_failure(exc.code, exc.message)
         raise
@@ -353,7 +425,11 @@ def _observe_mint(page: Any, timeout_s: float) -> dict[str, Any] | None:
             found.update(parsed)
 
     page.on("response", on_response)
-    note_failure("listening", "listening for the site's token response; this desk sends no wager or mint request", listen_seconds=timeout_s)
+    note_failure(
+        "listening",
+        "listening for the site's token response; this desk sends no wager or mint request",
+        listen_seconds=timeout_s,
+    )
     try:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline and not found:

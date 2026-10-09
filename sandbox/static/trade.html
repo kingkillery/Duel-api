@@ -72,9 +72,10 @@ live mode. This page does not roll locally and does not store a key.</p>
     <p class="note">Clicking Bet confirms and submits one real-money wager. No repeat betting.</p>
     <p><button id="bet" type="submit">Bet</button>
       <button id="refresh" type="button">Refresh status</button>
-      <button id="capture" type="button">Connect &amp; capture token</button></p>
+      <button id="capture" type="button">Connect &amp; capture token</button>
+      <button id="capture_bet" type="button">Capture via 1&cent; bet</button></p>
     <div id="capture_signal" class="signal red" role="status" aria-live="polite">NOT LISTENING — select Connect &amp; capture token to start</div>
-    <p class="note">Connect opens or reuses dedicated Chrome on port 51537, refreshes the saved session, then listens for up to five minutes. If prompted, sign in manually and click again. Wait for the green Listening indicator. It cannot mint or recover a cached token, and sends no wager. Do not place wagers just to obtain a token.</p>
+    <p class="note">Connect opens or reuses dedicated Chrome on port 51537, refreshes the saved session, then listens for up to five minutes. If prompted, sign in manually and click again. It cannot mint or recover a cached token, and sends no wager. Capture via 1&cent; bet opens the same window and places exactly one minimum-stake wager through the page's own UI so the page mints a token; the wager is visible in the window, happens at most once per click, and is recorded to the capture ledger. Both flows hold the token server-side only. Future bets then reuse it automatically.</p>
   </fieldset>
 </form>
 
@@ -99,6 +100,7 @@ const target = document.getElementById("target");
 const side = document.getElementById("side");
 const bet = document.getElementById("bet");
 const capture = document.getElementById("capture");
+const captureBet = document.getElementById("capture_bet");
 const refresh = document.getElementById("refresh");
 const statusEl = document.getElementById("status");
 const resultEl = document.getElementById("result");
@@ -233,6 +235,7 @@ function renderStatus(body) {
   statusEl.className = "note";
   if (row.blocked) uncertain = true;
   capture.hidden = provider.value !== "duel";
+  captureBet.hidden = provider.value !== "duel";
   refreshBet();
 }
 
@@ -249,6 +252,8 @@ function refreshBet() {
   const valid = Number.isFinite(Number(amount.value)) && Number(amount.value) > 0;
   bet.disabled = sending || capturing || uncertain || !minimumReady || low || !valid;
   useMinimum.disabled = sending || capturing || !minimumReady;
+  capture.disabled = sending || capturing;
+  captureBet.disabled = sending || capturing;
   bet.textContent = low ? "Below minimum" : "Bet";
 }
 
@@ -358,6 +363,43 @@ capture.addEventListener("click", () => {
       renderCaptureState({token_detail: "capture request failed; listener state unknown"});
     })
     .finally(() => { capturing = false; capture.disabled = false; refreshBet(); });
+});
+captureBet.addEventListener("click", () => {
+  if (sending || capturing) return;
+  capturing = true;
+  captureBet.disabled = true;
+  refreshBet();
+  renderCaptureState({token_state: "connecting"});
+  resultEl.className = "";
+  resultEl.textContent = "Opening the capture window and placing one 1¢ minimum wager through the page. Watch the Chrome window.";
+  fetch("/api/token/capture-via-bet", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({currency: currency.value, mode: "desk"}),
+    signal: AbortSignal.timeout(330000)
+  })
+    .then(readJson)
+    .then((body) => {
+      if (body.ok) {
+        const wager = body.capture_wager || {};
+        resultEl.textContent = (body.mode === "operator" ? "Capture window opened; place the minimum bet by hand. " : "Capture wager placed. ")
+          + (wager.observed_stake ? wager.observed_stake + " " + (wager.currency || "") + (wager.floor_confirmed ? " (floor confirmed)" : " (floor NOT confirmed)") : "")
+          + (body.mode_note ? " — " + body.mode_note : "");
+        resultEl.className = "ok";
+        renderCaptureState(body.token);
+      } else {
+        resultEl.textContent = (body.code ? body.code + ": " : "") + (body.error || "capture failed");
+        resultEl.className = "bad";
+        renderCaptureState({token_detail: body.error || "capture failed"});
+      }
+      refreshStatus();
+    })
+    .catch((err) => {
+      resultEl.textContent = "capture failed: " + err;
+      resultEl.className = "bad";
+      renderCaptureState({token_detail: "capture request failed; listener state unknown"});
+    })
+    .finally(() => { capturing = false; captureBet.disabled = false; refreshBet(); });
 });
 pollCaptureState();
 loadStatus().catch((err) => {

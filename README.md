@@ -100,8 +100,11 @@ endpoint. `tests/test_sandbox.py` retains the backtester route regressions;
 the separate desk is checked with real-browser E2E and mocked provider transport.
 
 The hosted app has no bet form and no local roll. The manual desk is a different
-process, and it is not hosted. `sandbox/trade.py` binds to `127.0.0.1` and stays
-disabled unless the server process was started with `DUEL_TRADE_LIVE=1`. See
+process, and it is not hosted. `sandbox/trade.py` binds to `127.0.0.1`; live
+wagering is on by default and can be disabled with `DUEL_TRADE_LIVE=0` (an
+explicit stake ceiling is still required). Its **Capture via 1¢ bet** flow opens
+the dedicated Chrome window and places exactly one minimum-stake wager through
+the page's own UI to mint and hold a bet token. See
 [docs/local-trade.md](docs/local-trade.md).
 
 
@@ -113,7 +116,7 @@ disabled unless the server process was started with `DUEL_TRADE_LIVE=1`. See
 | [session-lifetime.md](docs/session-lifetime.md) | `__cf_bm` TTL, tri-state staleness, bounded refresh, CDP capture |
 | [backtest-math.md](docs/backtest-math.md) | The invariant, Kelly = 0, measured Monte Carlo results |
 | [betting-gates.md](docs/betting-gates.md) | Four-deep gating, token rules, what is refused |
-| [local-trade.md](docs/local-trade.md) | Localhost-only manual desk; server-side live opt-in |
+| [local-trade.md](docs/local-trade.md) | Localhost-only manual desk; live by default, supervised 1¢ capture wager |
 | [duckdice.md](docs/duckdice.md) | The DuckDice Bot API provider: key handling, the flat `HOUSE_EDGE`, gate differences |
 | [why-i-built-this.md](docs/why-i-built-this.md) | The story, and the honest ask |
 

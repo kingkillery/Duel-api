@@ -33,6 +33,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from sandbox.bet_token import CDP_ENV, assert_loopback_cdp, cdp_url
+from sandbox import trade_rate_cache
+
 
 USD_FLOOR = Decimal("0.01")
 RATE_PATH = "/api/v2/metadata/exchange-rates"
@@ -91,12 +93,24 @@ def quote_minimum(
         source = "duel:/api/v2/metadata/exchange-rates"
     else:
         source = f"duel-usd-reference:{symbol}"
-    return {
+    quote = {
         "min_stake": format(stake, "f"),
         "usd_per_coin": format(usd_per_coin, "f"),
         "quantum": format(quantum, "f"),
         "source": source,
     }
+    cached = trade_rate_cache.loaded_from_cache()
+    if cached is not None:
+        # A stake priced from the calibration file is labelled as such. The
+        # desk surfaces this verbatim, so a stale price is never mistaken
+        # for a live one.
+        quote["source"] = f"{source} [{cached.label}]"
+        quote["stale"] = "true" if cached.stale else "false"
+        quote["rate_age"] = cached.age_note()
+        quote["warning"] = (
+            "rate served from the local calibration cache, not a live fetch"
+        )
+    return quote
 
 
 def _provider(value: str) -> str:
@@ -119,11 +133,43 @@ def _fetch(transport: httpx.BaseTransport | None) -> dict[str, Any]:
     if transport is not None:
         return _fetch_http(transport)
     try:
-        return _fetch_http(None)
+        payload = _fetch_http(None)
     except QuoteError as exc:
         if not _cloudflare_blocked(exc):
             raise
-    return _fetch_cdp()
+    else:
+        _remember(payload)
+        return payload
+    try:
+        payload = _fetch_cdp()
+    except QuoteError:
+        # Last resort: a payload the desk already verified, if it is inside
+        # DUEL_TRADE_RATE_MAX_AGE. Anything older raises rather than prices a
+        # stake from a rate the operator can no longer trust.
+        return _fetch_cached()
+    _remember(payload)
+    return payload
+
+
+def _remember(payload: dict[str, Any]) -> None:
+    """Freeze a payload that parsed cleanly. Never fails a live quote."""
+    try:
+        trade_rate_cache.store(RATE_URL, json.dumps(payload, default=str))
+    except Exception:
+        return
+
+
+def _fetch_cached() -> dict[str, Any]:
+    try:
+        cached = trade_rate_cache.load()
+    except trade_rate_cache.CacheError as exc:
+        raise QuoteError(str(exc)) from exc
+    if cached.stale:
+        raise QuoteError(
+            f"the only available rate is stale ({cached.age_note()}); "
+            "open an exact https://duel.com tab and recalibrate"
+        )
+    return cached.payload
 
 
 def _cloudflare_blocked(exc: QuoteError) -> bool:

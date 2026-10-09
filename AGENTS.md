@@ -43,6 +43,10 @@ Consult the wiki before reading the relevant source:
 - `site_spec.json` — endpoint contracts and recorded bundle provenance.
 - `round_flow.py` and `run_single_round.py` — runners referenced in the agent log;
   inspect source without executing them during discovery.
+- `sandbox/trade.py`, `sandbox/bet_token.py`, `sandbox/capture_flow.py`,
+  `sandbox/browser_connect.py` — localhost-only manual desk and token capture.
+  Live mode is on by default (`DUEL_TRADE_LIVE=0` disables); the stake
+  ceiling is still required explicitly.
 - `backtest/` and `tests/` — offline analysis and regression checks.
 - `docs/betting-gates.md` — the money gates, token rules, and the protocol verdict
   gates (entry affordability, floor safety, exposure as the SUM over plan1's slots).
@@ -54,3 +58,18 @@ of documentation and logs. Preserve read-only defaults, dry-run behavior, and
 safety guards; do not use live wagers to test code or treat a local calculation as
 proof of live balance, payout, or settlement state. Do not place live bets on the
 user's behalf. Commit or push only when explicitly requested.
+
+### Supervised capture-wager carve-out (operator-approved 2026-10-08)
+
+The desk's **Capture via 1¢ bet** flow (`sandbox/capture_flow.py`, endpoint
+`POST /api/token/capture-via-bet`) is the single sanctioned exception to "no
+unsupervised wagers": it may place **exactly one minimum-stake wager per
+capture call**, through the page's own visible UI, solely to mint and observe
+a bet token and confirm the priced floor. Its stake equals the priced USD 0.01
+floor, the wager is visible and stoppable by hand, it is never retried
+automatically after an ambiguous outcome, and every capture wager is appended
+to the capture ledger (`.cache/capture-wagers.jsonl`). `DUEL_TRADE_CAPTURE_BET=0`
+disables the driven wager, leaving only the by-hand fallback. All other wagers
+keep the existing per-bet gates. Agents must not widen this carve-out (no
+higher stakes, no retries, no headless minting) without an explicit operator
+amendment of this section and the project hub guardrail block.

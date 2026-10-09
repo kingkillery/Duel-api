@@ -6,16 +6,17 @@ and no local roll.
 
 Install the optional web dependencies if needed: `py -3.13 -m pip install -e ".[sandbox]"`.
 
-The desk starts disabled. This command shows credential presence and does not
-send a wager:
+The desk starts in live mode by default (operator instruction, 2026-10-08);
+start it with `DUEL_TRADE_LIVE=0` to disable wagering. This command shows
+credential presence and does not send a wager:
 
 ```console
 $env:DUEL_TRADE_CDP_URL = "http://127.0.0.1:51537"
 py -3.13 -m sandbox.trade
 ```
 
-Open `http://127.0.0.1:8765/`. Live mode is a separate server-process opt-in.
-It also requires an explicit stake ceiling. There is no default ceiling.
+Open `http://127.0.0.1:8765/`. Live mode still requires an explicit stake
+ceiling; there is no default ceiling.
 Use `DUEL_TRADE_MAX_USD` for a USD-denominated ceiling, recalculated from the
 fresh reference quote for every wager. `DUEL_TRADE_MAX_STAKE` instead sets a
 native-coin ceiling. If both are set, the tighter limit applies. Neither has a default.
@@ -55,7 +56,7 @@ It is a per-wager reference-value limit, not a cumulative spending limit or a
 guarantee of market value after dispatch. The display shows both limits.
 
 ```console
-$env:DUEL_TRADE_LIVE = "1"
+$env:DUEL_TRADE_LIVE = "0" # optional: disable live wagering for this process
 $env:DUEL_TRADE_MAX_USD = "1.00" # explicit $1 reference-value maximum per wager
 py -3.13 -m sandbox.trade
 ```
@@ -72,14 +73,36 @@ It refreshes the configured session file atomically, then starts passive listeni
 A missing login leaves the saved profile unchanged: sign in manually and click
 again. Preparation/listening blocks desk wagers and concurrent connect attempts;
 the legacy `/api/token/capture` endpoint remains listen-only. It does not mint.
-Login alone does not
-produce a bet token, and this desk does not call the token endpoint or reuse a
-hardcoded code. Capture must be listening **while** the page obtains a token;
-it cannot recover a response emitted before listening began. If no usable
-response arrives within five minutes, capture fails closed. Only reusable
-standard/silent tokens with finite expiry and the same session fingerprint are
-held in memory. Do not place a wager just to test capture. Live token acquisition
-has not been established; the Capture button is not an automatic mint action.
+Login alone does not produce a bet token, and the passive flow does not call the
+token endpoint or reuse a hardcoded code. Capture must be listening **while** the
+page obtains a token; it cannot recover a response emitted before listening began.
+If no usable response arrives within five minutes, capture fails closed. Only
+reusable standard/silent tokens with finite expiry and the same session
+fingerprint are held in memory.
+
+**Capture via 1¢ bet** is the programmatic alternative: the desk opens (or
+reuses) the same window, prices the USD 0.01 floor, and places exactly **one**
+minimum-stake wager through the page's own UI — it fills the stake input and
+clicks the page's Bet button like a human, so the page itself mints the token
+and sends the wager. Boundaries (operator-approved 2026-10-08):
+
+- at most one capture wager per click; no automatic retry after an ambiguous
+  outcome — check the window by hand;
+- the stake is exactly the priced 1¢ floor, never higher;
+- the wager is visible in the window and stoppable by hand;
+- every capture wager is appended to `.cache/capture-wagers.jsonl`
+  (`DUEL_TRADE_CAPTURE_LEDGER`), so the money trail includes it;
+- if the dice controls cannot be found (bundle drift), the flow falls back to
+  asking the operator to place the minimum bet by hand rather than guessing
+  selectors;
+- `DUEL_TRADE_CAPTURE_BET=0` disables the driven wager, leaving only the
+  by-hand fallback;
+- the observed settlement cross-checks the priced floor (`floor_confirmed`)
+  and the token is held under the same rules as passive capture.
+
+The captured token is then reused automatically for subsequent desk wagers —
+those keep every existing gate: per-bet `confirm`, ceilings, floors,
+single-in-flight, nonce dedup.
 
 DuckDice uses the existing server-side key resolution and does not use that token.
 
@@ -88,6 +111,55 @@ Duel's captured session is loaded from `DUEL_TRADE_PROFILE`, or
 through your existing secret workflow rather than saving real values in shell
 history or committed scripts. An expired token/session is an error, not permission
 to retry a wager. This desk does not capture credentials or bypass bot gates.
+
+## Cached rate (calibration)
+
+When the public rate GET is challenged by Cloudflare and no `https://duel.com`
+tab is open, the desk would refuse every wager. So that a transient outage does
+not block work, the last payload the desk **successfully verified** is stored
+and reused within a bounded window:
+
+```console
+py -3.13 calibrate_rate.py --symbol SOL   # fetch once, store the payload
+py -3.13 calibrate_rate.py --show         # inspect age and usability
+py -3.13 calibrate_rate.py --clear        # delete the stored rate
+```
+
+This performs the same read-only `GET /api/v2/metadata/exchange-rates` the desk
+already issues from the open tab. It never opens or navigates a tab, mints a
+token, or places a wager.
+
+The stored rate is used only when it is **younger than 15 minutes**
+(`DUEL_TRADE_RATE_MAX_AGE`, seconds). Past that it is *stale*: the desk keeps
+refusing, exactly as before. A stale rate is never silently priced. The payload
+is stored with a SHA-256 checksum, so a hand-edited file is rejected rather than
+trusted, and a payload timestamped in the future is refused. `DUEL_TRADE_RATE_CACHE`
+selects the file (default `.cache/trade-rate.json`); `DUEL_TRADE_RATE_NO_CACHE=1`
+ignores the cache entirely.
+
+A stake priced from the cache is labelled: its `source` carries a
+`cache:<url>@<timestamp>` suffix, and status reports `min_stake_warning` and
+`min_stake_rate_age`. An injected test transport still bypasses the cache, so
+mocked runs never read or write it.
+
+The supervised capture wager is a *cross-check*, not a rate source: the
+observed settlement confirms the priced floor was accepted (`floor_confirmed`),
+which validates the rate-plus-quantum arithmetic end to end. The public
+endpoint remains the rate source, because a single bet only reveals the venue's
+applied floor, which includes spread and rounding the public contract does not.
+
+## Supervised capture wager
+
+**Capture via 1¢ bet** (`sandbox/capture_flow.py`, endpoint
+`POST /api/token/capture-via-bet`) is the only path that may place a wager
+without a per-bet confirm click. It exists so the desk can obtain a token
+programmatically instead of waiting for the operator's incidental browsing, and
+its boundaries are the amended guardrail recorded in `AGENTS.md` and the
+project hub: one minimum-stake wager per capture call, visible in the window,
+ledgered, never retried automatically, `DUEL_TRADE_CAPTURE_BET=0` to opt out
+of the driven wager entirely. The flow drives the page's own UI (fill the
+priced floor, click Bet) — it never calls the mint or bet endpoints itself,
+and holds only tokens from responses the page actually received.
 
 ## What the page can do
 
@@ -142,7 +214,14 @@ validity, provider acceptance, or a settled real wager. No live wager is used as
 `py -3.13 tests/e2e_token_capture.py` exercises the real passive CDP listener
 against a separate synthetic browser, then proves the captured token reaches
 the mocked adapter without appearing in the desk's HTTP, DOM, console, or logs.
-It never attaches to the operator's real browser or mints a real token.
+It also drives the supervised capture-via-bet flow end to end against the same
+synthetic browser: one UI-driven minimum wager, the priced floor confirmed from
+the observed settlement, the token held, and zero dispatches through the
+provider adapter. It never attaches to the operator's real browser or mints a
+real token. `py -3.13 -m pytest tests/test_capture_flow.py` pins the flow's
+boundaries offline: one driven wager per call, exact-floor stake, selector-drift
+fallback, fail-closed ambiguity, session binding, ledger, and the
+`DUEL_TRADE_CAPTURE_BET=0` opt-out.
 
 Automated play may violate the operator's terms. If gambling stops being fun:
 1-800-GAMBLER (US), or your national helpline.
