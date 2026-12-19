@@ -6,6 +6,7 @@ session.json
 # Browser profile (holds cookies, history, DPAPI-encrypted secrets)
 .private-api-automation/chrome-profile/
 chrome-profile/
+*.har
 
 # Secrets
 .env
@@ -19,6 +20,11 @@ credentials.json
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
 .venv/
 venv/
 build/
@@ -27,6 +33,8 @@ dist/
 
 # Local code-index tooling
 .codegraph/
+.freebuff/
+
 # Live betting artifacts - tokens are secrets, logs hold bet history
 fresh_token.txt
 token*.json
@@ -34,6 +42,9 @@ captured_bet*.json
 captured_token.json
 *_token.txt
 autobet_live_log.jsonl
+autobet_state.json
+autobet_rounds.jsonl
+capture-wagers.jsonl
 live*.jsonl
 probe*.jsonl
 dryrun_*.jsonl
@@ -84,5 +95,15 @@ probe[0-9]_s01.jsonl
 # Generated GitHub Pages assemble output (CI artifact only)
 site/
 
-# Local desk runtime artifacts (rate cache, capture-wager ledger)
+# Local desk and Plinko runtime artifacts, reports and screenshots
 .cache/
+
+# Local Plinko brief and outputs saved outside the default cache
+/PLINKO-GOAL.md
+plinko-drops*.jsonl
+plinko-models.html
+plinko-evidence/
+
+# Local OS metadata
+.DS_Store
+Thumbs.db
