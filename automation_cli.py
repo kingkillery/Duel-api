@@ -46,6 +46,7 @@ import paths
 import theme
 import audit
 import demo
+import plinko_slots
 
 
 def _emit(value: object) -> None:
@@ -860,6 +861,23 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_plinko_slots(args: argparse.Namespace) -> int:
+    """Count plinko drops and wins per slot from a local log. Makes no request."""
+    drops = []
+    errors = []
+    for name in args.files:
+        found, problems = plinko_slots.read_drops(name)
+        drops.extend(found)
+        errors.extend(f"{Path(name).name}: {err}" for err in problems)
+    report = plinko_slots.summarise(drops, rows=args.rows)
+    report.errors = errors
+    if args.json:
+        _emit(plinko_slots.to_dict(report))
+    else:
+        print(plinko_slots.render(report))
+    return 0 if drops else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -911,6 +929,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("files", nargs="+", help="round log files (JSONL)")
     p.add_argument("--json", action="store_true", help="machine-readable results")
     p.set_defaults(func=cmd_audit)
+    p = sub.add_parser(
+        "plinko-slots",
+        help="count plinko drops and wins per slot from a local log (offline)",
+    )
+    p.add_argument(
+        "files",
+        nargs="+",
+        help="JSONL, CSV/TSV, JSON array, or one slot index per line",
+    )
+    p.add_argument(
+        "--rows",
+        type=plinko_slots.positive_int,
+        default=None,
+        help="board rows, to compare each slot with the fair-board binomial share",
+    )
+    p.add_argument("--json", action="store_true", help="machine-readable results")
+    p.set_defaults(func=cmd_plinko_slots)
     p = sub.add_parser(
         "spec-check",
         help="compare the live SPA bundle hash to the spec's provenance record",

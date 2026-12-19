@@ -61,6 +61,7 @@ py-modules = [
     "demo",
     "doctor",
     "paths",
+    "plinko_slots",
     "theme",
     "capture_session",
     "cdp_token_capture",
