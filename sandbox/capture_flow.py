@@ -61,9 +61,12 @@ BET_POST_MARK = "/api/v2/dice/bet"
 CAPTURE_SOURCE = "supervised-min-bet"
 DESK_WAIT_SECONDS = 120.0
 OPERATOR_WAIT_SECONDS = 300.0
-# The dice page's own controls. These are candidates, not guarantees: if none
-# match, the flow falls back to the operator instead of guessing.
-STAKE_INPUT_SELECTORS = ("input[name='amount']",)
+# The dice page's own controls, verified against the live bundle: the stake
+# input has no name/id (placeholder "0.00"), and the wager button is
+# #manual-bet-button ("Place Bet"). Each list is tried in order; if none match,
+# the flow falls back to the operator instead of guessing.
+STAKE_INPUT_SELECTORS = ("input[placeholder='0.00']", "input[name='amount']")
+BET_BUTTON_SELECTORS = ("#manual-bet-button",)
 BET_BUTTON_NAME = re.compile(r"\bbet\b", re.IGNORECASE)
 
 
@@ -147,26 +150,31 @@ class _ResponseWatcher:
             self.bet = _parse_bet_response(response)
 
 
-def _place_min_bet_via_ui(page: Any, stake: str) -> None:
-    """Fill the dice stake input and click the page's own bet button, once."""
-    box = None
-    for selector in STAKE_INPUT_SELECTORS:
+def _first_visible(page: Any, selectors: tuple[str, ...]) -> Any | None:
+    for selector in selectors:
         locator = page.locator(selector).first
         try:
             locator.wait_for(state="visible", timeout=2000)
         except Exception:
             continue
-        box = locator
-        break
+        return locator
+    return None
+
+
+def _place_min_bet_via_ui(page: Any, stake: str) -> None:
+    """Fill the dice stake input and click the page's own bet button, once."""
+    box = _first_visible(page, STAKE_INPUT_SELECTORS)
     if box is None:
         raise CaptureFlowError("ui", "the dice stake input was not found in the window")
-    button = page.get_by_role("button", name=BET_BUTTON_NAME).first
-    try:
-        button.wait_for(state="visible", timeout=2000)
-    except Exception as exc:
-        raise CaptureFlowError(
-            "ui", "the dice bet button was not found in the window"
-        ) from exc
+    button = _first_visible(page, BET_BUTTON_SELECTORS)
+    if button is None:
+        button = page.get_by_role("button", name=BET_BUTTON_NAME).first
+        try:
+            button.wait_for(state="visible", timeout=2000)
+        except Exception as exc:
+            raise CaptureFlowError(
+                "ui", "the dice bet button was not found in the window"
+            ) from exc
     box.fill(stake)
     button.click()
 

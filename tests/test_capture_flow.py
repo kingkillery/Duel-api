@@ -130,9 +130,11 @@ class FakePage:
         self._queue.append(response)
 
     def locator(self, selector: str) -> FakeLocator:
-        return FakeLocator(
-            self, self._stake_input and selector == "input[name='amount']"
-        )
+        if selector in capture_flow.STAKE_INPUT_SELECTORS:
+            return FakeLocator(self, self._stake_input)
+        if selector in capture_flow.BET_BUTTON_SELECTORS:
+            return FakeLocator(self, self._bet_button)
+        return FakeLocator(self, False)
 
     def get_by_role(self, _role: str, name=None) -> FakeLocator:
         return FakeLocator(self, self._bet_button and name is not None)
